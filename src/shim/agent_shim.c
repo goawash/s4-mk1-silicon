@@ -4,7 +4,7 @@
 // It stands in for the kernel driver of the Traktor Kontrol S4 MK1 by
 // answering the agent's IOKit calls from inside the agent process.
 
-#include "../usb/s4usb.h"
+#include "control_reports.h"
 #include "../audio/usb_playback.h"
 #include "../audio/shared_memory.h"
 
@@ -235,39 +235,6 @@ static kern_return_t register_stream(uint32_t selector, mach_port_t wake_port,
 
 // ---------------------------------------------------------------- USB side
 
-typedef struct {
-  uint8_t blocks[8 * kS4ControlBlockSize];
-  unsigned seen;
-} ControlState;
-
-// USB transfers can contain only part of a stream. Retain the last value of
-// each block so the agent still gets complete digital and analog packets.
-static void dispatch_controls(ControlState *state, const uint8_t *data,
-                              size_t length) {
-  enum { kDigitalBlocks = 0x03, kAnalogBlocks = 0xfc };
-  unsigned updated = 0;
-  while (length >= kS4ControlBlockSize) {
-    unsigned id = data[0] << 8 | data[1];
-    if (id >= sizeof state->blocks / kS4ControlBlockSize) break;
-    memcpy(state->blocks + id * kS4ControlBlockSize, data,
-           kS4ControlBlockSize);
-    updated |= 1u << id;
-    data += kS4ControlBlockSize;
-    length -= kS4ControlBlockSize;
-  }
-  state->seen |= updated;
-  if ((updated & kDigitalBlocks) &&
-      (state->seen & kDigitalBlocks) == kDigitalBlocks) {
-    size_t size = 2 * kS4ControlBlockSize;
-    deliver(kStreamDigital, state->blocks, size);
-  }
-  if ((updated & kAnalogBlocks) &&
-      (state->seen & kAnalogBlocks) == kAnalogBlocks) {
-    deliver(kStreamAnalog, state->blocks + 2 * kS4ControlBlockSize,
-            6 * kS4ControlBlockSize);
-  }
-}
-
 static void *controls_thread(void *unused) {
   (void)unused;
   ControlState state = {0};
@@ -279,7 +246,12 @@ static void *controls_thread(void *unused) {
       logf_("usb controls read failed: %#x, bridge stopped", code);
       return NULL;
     }
-    dispatch_controls(&state, buffer, size);
+    unsigned ready = update_controls(&state, buffer, size);
+    if (ready & kDigitalBlocks)
+      deliver(kStreamDigital, state.blocks, 2 * kS4ControlBlockSize);
+    if (ready & kAnalogBlocks)
+      deliver(kStreamAnalog, state.blocks + 2 * kS4ControlBlockSize,
+              6 * kS4ControlBlockSize);
   }
 }
 

@@ -50,4 +50,8 @@ Quit Traktor and other audio apps first. From the project folder, run `./build.s
 
 To build without installing, run `./build.sh`. To check prerequisites, run `./build.sh check`.
 
+## Tests
+
+Run `./build.sh test` on an Apple Silicon Mac with Command Line Tools. The tests cover controller reports, USB playback, audio buffering, Core Audio routing and the launcher handshake. They use simulated data and need no S4, NI software or installed driver.
+
 [GPL-2.0-or-later](LICENSE)

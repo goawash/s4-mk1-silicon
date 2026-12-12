@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../usb/s4usb.h"
+#import "handshake.h"
 #import <Cocoa/Cocoa.h>
 #include <libproc.h>
 #include <sys/file.h>
@@ -87,22 +88,11 @@ static void fail(NSString *message) {
   exit(1);
 }
 
-static NSString *const mainPortPattern =
-    @"NIHWMainHandler[)] -> 0x0*[1-9a-fA-F]";
-static NSString *const notificationPattern =
-    @"NIHWSBAFF[0-9A-Fa-f]+Notification[)] -> 0x0*[1-9a-fA-F]";
-
 static NSString *readLog(void) {
   return [NSString stringWithContentsOfFile:logPath
                                    encoding:NSUTF8StringEncoding
                                       error:nil]
              ?: @"";
-}
-
-static BOOL matches(NSString *log, NSString *pattern) {
-  return
-      [log rangeOfString:pattern options:NSRegularExpressionSearch].location !=
-      NSNotFound;
 }
 
 static BOOL prepareAgent(void) {
@@ -158,8 +148,7 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
                @"and reconnect the controller.";
       if (!agent.running)
         break;
-      if ([log containsString:@"usb audio: HAL connected"] &&
-          matches(log, mainPortPattern))
+      if (agentReady(log))
         return nil;
       usleep(100000);
     }
@@ -276,7 +265,7 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
                  fail(@"The S4 agent stopped. Quit Traktor and reopen S4 MK1 "
                       @"Silicon.");
                if (!connected && ticks < 60) {
-                 connected = matches(readLog(), notificationPattern);
+                 connected = traktorConnected(readLog());
                  if (!connected && ++ticks == 60)
                    prompt(@"Controller connection unconfirmed",
                           @"Check controls and cue. The audio session will "

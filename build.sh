@@ -24,6 +24,21 @@ check_environment() {
 
 compile() { clang -arch arm64 -Wall -Wextra -Werror "$@"; }
 
+run_tests() (
+  mkdir -p build
+  stage=$(mktemp -d build/.tests.XXXXXX)
+  trap 'rm -rf "$stage"' EXIT
+  compile -O2 tests/control_reports.c -o "$stage/controls"
+  compile -O2 tests/ring_buffer.c -o "$stage/ring"
+  compile -O2 tests/usb_playback.c -framework CoreFoundation -framework IOKit -o "$stage/usb"
+  compile -O2 -fblocks -Wno-unused-parameter tests/core_audio.c \
+    -framework CoreFoundation -framework CoreAudio -o "$stage/hal"
+  compile -O2 -fobjc-arc tests/handshake.m -framework Foundation -o "$stage/launcher"
+  for suite in controls ring usb hal launcher; do
+    "$stage/$suite"
+  done
+)
+
 build_launcher() {
   contents="$stage/$app/Contents"
   icons="$stage/S4.iconset"
@@ -148,11 +163,12 @@ if [ "${1:-}" = --system ]; then
 fi
 [ "$(id -u)" -ne 0 ] || fail "Run ./build.sh without sudo."
 case "${1:-build}" in
+  test) run_tests; exit ;;
   check) check_environment; exit ;;
   build) build; exit ;;
   install|update) build ;;
   remove) ;;
-  *) fail "Usage: ./build.sh [check|build|install|update|remove]" ;;
+  *) fail "Usage: ./build.sh [check|test|build|install|update|remove]" ;;
 esac
 echo "Administrator access is required. Core Audio will restart."
 sudo "$PWD/build.sh" --system "$1" "$(id -un)"
