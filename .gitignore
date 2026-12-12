@@ -1,0 +1,9 @@
+/build/
+work/
+.DS_Store
+*.app/
+*.driver/
+*.dylib
+*.kext/
+*.log
+*.shortcut

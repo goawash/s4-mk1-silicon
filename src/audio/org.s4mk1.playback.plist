@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>org.s4mk1.playback</string>
+<key>UserName</key><string>REPLACE_USER</string>
+<key>ProgramArguments</key><array><string>/Library/Audio/Plug-Ins/HAL/S4MK1.driver/Contents/Resources/broker</string></array>
+<key>MachServices</key><dict><key>org.s4mk1.playback</key><true/></dict>
+<key>ThrottleInterval</key><integer>1</integer>
+</dict></plist>

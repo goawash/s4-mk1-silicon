@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>S4</string>
+<key>CFBundleIdentifier</key><string>org.s4mk1.audio</string>
+<key>CFBundleName</key><string>S4 MK1</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.3</string>
+<key>CFPlugInFactories</key><dict>
+<key>9DF304BB-37BA-49D1-B8CB-D4CB004D889D</key><string>S4Factory</string></dict>
+<key>CFPlugInTypes</key><dict>
+<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key><array><string>9DF304BB-37BA-49D1-B8CB-D4CB004D889D</string></array></dict>
+<key>AudioServerPlugIn_MachServices</key><array><string>org.s4mk1.playback</string></array>
+</dict></plist>
