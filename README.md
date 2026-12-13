@@ -1,5 +1,7 @@
 # S4 MK1 Silicon
 
+![S4 MK1 Silicon connects the Kontrol S4 MK1 to Traktor Pro 4 on an Apple Silicon Mac through a control shim and an audio driver.](.github/banner.png)
+
 Use the original **Traktor Kontrol S4 MK1** with **Traktor Pro 4** on an Apple Silicon Mac. **S4 MK1 Launcher** connects the controller before opening Traktor. You get native controls and LEDs, stereo Master through the RCA outputs and a separate headphone mix. No MIDI mapping or changes to Mac startup security are needed.
 
 This unofficial project targets single-user Macs. Playback is fixed at 44.1 kHz. Audio inputs are unsupported.
