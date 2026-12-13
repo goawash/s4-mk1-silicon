@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../usb/s4usb.h"
 #import "handshake.h"
+#import "agent_copy.h"
 #import <Cocoa/Cocoa.h>
 #include <libproc.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-static NSString *const stock =
+static NSString *const stockBundle =
     @"/Library/Application Support/Native "
-    @"Instruments/Hardware/NIHardwareAgent.app/Contents/MacOS/NIHardwareAgent";
+    @"Instruments/Hardware/NIHardwareAgent.app";
 static NSString *const traktorID = @"com.native-instruments.Traktor";
 static NSString *const tested = @"4.5.0 7";
-static NSString *agentDirectory, *logPath;
+static NSURL *sessionDirectory;
+static NSString *logPath;
 static NSTask *agent;
 static NSRunningApplication *traktor;
 static int lockFD = -1;
@@ -95,7 +97,8 @@ static NSString *readLog(void) {
              ?: @"";
 }
 
-static BOOL prepareAgent(void) {
+static BOOL stopStockAgent(void) {
+  NSString *stock = [stockBundle stringByAppendingPathComponent:@"Contents/MacOS/NIHardwareAgent"];
   // Stop only this user's stock agent. Never terminate another local session.
   for (NSRunningApplication *app in
        [NSRunningApplication runningApplicationsWithBundleIdentifier:
@@ -117,12 +120,12 @@ static BOOL prepareAgent(void) {
 }
 
 static NSString *startAgent(NSString *exe, NSString *shim) {
-  if (!prepareAgent())
+  if (!stopStockAgent())
     return @"Quit Controller Editor and any other S4 session, then retry.";
   [NSFileManager.defaultManager removeItemAtPath:logPath error:nil];
   agent = [NSTask new];
   agent.executableURL = [NSURL fileURLWithPath:exe];
-  agent.currentDirectoryURL = [NSURL fileURLWithPath:agentDirectory];
+  agent.currentDirectoryURL = sessionDirectory;
   agent.standardOutput = NSFileHandle.fileHandleWithNullDevice;
   agent.standardError = NSFileHandle.fileHandleWithNullDevice;
   NSMutableDictionary *env = NSProcessInfo.processInfo.environment.mutableCopy;
@@ -174,31 +177,58 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
   NSBundle *target = discover();
   if (!target)
     fail(@"Install Traktor Pro using Native Access.");
-  NSString *copy = [agentDirectory stringByAppendingPathComponent:@"NIHardwareAgent.app"];
-  NSString *exe =
-      [copy stringByAppendingPathComponent:@"Contents/MacOS/NIHardwareAgent"];
-  NSString *shim = [NSBundle.mainBundle.privateFrameworksPath
+  NSBundle *launcher = NSBundle.mainBundle;
+  NSString *shim = [launcher.privateFrameworksPath
       stringByAppendingPathComponent:@"shim.dylib"];
   NSFileManager *fm = NSFileManager.defaultManager;
-  if (![fm isExecutableFileAtPath:exe] || ![fm fileExistsAtPath:shim])
-    fail(@"Keep S4 MK1 Launcher.app in the build folder. "
-         @"Run ./build.sh from the project folder to rebuild it.");
+  NSURL *source = [NSURL fileURLWithPath:stockBundle];
+  NSBundle *installed = [NSBundle bundleWithURL:source];
+  if (!installed.executablePath || ![fm isExecutableFileAtPath:installed.executablePath]) {
+    if (prompt(@"NIHardwareAgent is missing",
+               @"Install Controller Editor for macOS from Native Instruments, "
+               @"then reopen S4 MK1 Launcher. The 2.8.2 installer includes the agent.",
+               @"Open NI Downloads")) {
+      NSURL *downloads = [NSURL URLWithString:
+          @"https://support.native-instruments.com/support/solutions/articles/"
+          @"69000882238-native-instruments-drivers-other-files"];
+      [NSWorkspace.sharedWorkspace openURL:downloads];
+    }
+    exit(1);
+  }
+  if (![fm fileExistsAtPath:shim])
+    fail(@"The launcher is missing a required component. Run ./build.sh build "
+         @"in the project folder and use the newly built app.");
   if (![fm fileExistsAtPath:
                @"/Library/Audio/Plug-Ins/HAL/S4MK1.driver/Contents/MacOS/S4"] ||
       ![fm fileExistsAtPath:@"/Library/LaunchDaemons/org.s4mk1.playback.plist"])
     fail(@"Run ./build.sh install from the project folder to install the "
          @"S4 Core Audio driver.");
-  lockFD = open([agentDirectory stringByAppendingPathComponent:@"traktor-session.lock"]
-                    .fileSystemRepresentation,
-                O_CREAT | O_RDWR, 0600);
-  if (lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB))
-    fail(
-        @"An S4 session is already running or the agent folder is unavailable.");
+  // Multiple copies share one session. Never write into the signed app.
+  NSError *error = nil;
+  NSURL *support = [fm URLForDirectory:NSApplicationSupportDirectory
+                             inDomain:NSUserDomainMask
+                    appropriateForURL:nil
+                               create:YES
+                                error:&error];
+  sessionDirectory = [support URLByAppendingPathComponent:@"S4 MK1 Launcher"];
+  if (!sessionDirectory ||
+      ![fm createDirectoryAtURL:sessionDirectory
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:&error])
+    fail(error.localizedDescription ?: @"Could not create the session folder.");
+  logPath = [sessionDirectory URLByAppendingPathComponent:@"silicon.log"].path;
+  NSURL *lock = [sessionDirectory URLByAppendingPathComponent:@"traktor-session.lock"];
+  lockFD = open(lock.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  if (lockFD < 0)
+    fail(@"Could not open the session lock in Application Support.");
+  if (flock(lockFD, LOCK_EX | LOCK_NB))
+    fail(@"An S4 session is already running.");
   if ([NSRunningApplication runningApplicationsWithBundleIdentifier:traktorID]
           .count)
     fail(@"Quit Traktor with Command-Q first. Then open S4 MK1 Launcher so the "
          @"controller connects before Traktor starts.");
-  NSString *ni = version([NSBundle bundleWithPath:copy]);
+  NSString *ni = version(installed);
   if (![version(target) isEqual:tested] || ![ni isEqual:@"2.8.2"]) {
     NSString *pair =
         [NSString stringWithFormat:@"%@ / %@", version(target), ni];
@@ -215,6 +245,12 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
       [defaults setObject:pair forKey:@"acceptedPair"];
     }
   }
+  NSURL *copy = prepareAgentCopy(source, sessionDirectory, &error);
+  if (!copy)
+    fail(error.localizedDescription ?: @"Could not prepare NIHardwareAgent.");
+  NSString *exe = [NSBundle bundleWithURL:copy].executablePath;
+  if (!exe || ![fm isExecutableFileAtPath:exe])
+    fail(@"The local NIHardwareAgent executable is missing.");
   BOOL retried = NO;
   for (;;) {
     NSString *problem = startAgent(exe, shim);
@@ -229,7 +265,7 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
       retried = YES;
       IOReturn rc = s4usb_reconnect();
       [[NSString stringWithFormat:@"USB re-enumeration: %#x", rc]
-          writeToFile:[agentDirectory stringByAppendingPathComponent:@"reconnect.log"]
+          writeToURL:[sessionDirectory URLByAppendingPathComponent:@"reconnect.log"]
            atomically:YES
              encoding:NSUTF8StringEncoding
                 error:nil];
@@ -284,9 +320,6 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
 int main(void) {
   @autoreleasepool {
     umask(0077);
-    agentDirectory = [NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent
-        stringByAppendingPathComponent:@"agent"];
-    logPath = [agentDirectory stringByAppendingPathComponent:@"silicon.log"];
     [NSApplication sharedApplication];
     __attribute__((objc_precise_lifetime)) Session *session = [Session new];
     NSApp.delegate = session;

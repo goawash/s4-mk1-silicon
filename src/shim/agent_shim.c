@@ -5,6 +5,7 @@
 // answering the agent's IOKit calls from inside the agent process.
 
 #include "control_reports.h"
+#include "port_events.h"
 #include "../audio/usb_playback.h"
 #include "../audio/shared_memory.h"
 
@@ -50,19 +51,9 @@ static void logf_(const char *format, ...) {
   va_end(args);
 }
 
-static void describe(CFTypeRef value, char *out, size_t size) {
-  out[0] = 0;
-  if (!value) {
-    strlcpy(out, "(null)", size);
-    return;
-  }
-  CFStringRef text = CFGetTypeID(value) == CFStringGetTypeID()
-                         ? CFRetain(value)
-                         : CFCopyDescription(value);
-  CFStringGetCString(text, out, size, kCFStringEncodingUTF8);
-  CFRelease(text);
-  for (char *c = out; *c; c++)
-    if (*c == '\n') *c = ' ';
+static void log_port(CFStringRef name, CFMessagePortRef port) {
+  const char *event = portEvent(name, port != NULL);
+  if (event) logf_("%s", event);
 }
 
 // ---------------------------------------------------------------- state
@@ -593,21 +584,17 @@ INTERPOSE(shim_IOConnectMapMemory, IOConnectMapMemory);
 static CFMessagePortRef shim_CFMessagePortCreateLocal(
     CFAllocatorRef allocator, CFStringRef name, CFMessagePortCallBack callback,
     CFMessagePortContext *context, Boolean *should_free) {
-  char text[128];
-  describe(name, text, sizeof text);
   CFMessagePortRef port =
       CFMessagePortCreateLocal(allocator, name, callback, context, should_free);
-  logf_("CFMessagePortCreateLocal(%s) -> %p", text, port);
+  log_port(name, port);
   return port;
 }
 INTERPOSE(shim_CFMessagePortCreateLocal, CFMessagePortCreateLocal);
 
 static CFMessagePortRef shim_CFMessagePortCreateRemote(CFAllocatorRef allocator,
                                                       CFStringRef name) {
-  char text[128];
-  describe(name, text, sizeof text);
   CFMessagePortRef port = CFMessagePortCreateRemote(allocator, name);
-  logf_("CFMessagePortCreateRemote(%s) -> %p", text, port);
+  log_port(name, port);
   return port;
 }
 INTERPOSE(shim_CFMessagePortCreateRemote, CFMessagePortCreateRemote);

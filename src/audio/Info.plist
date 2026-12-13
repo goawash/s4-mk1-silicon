@@ -4,8 +4,8 @@
 <key>CFBundleIdentifier</key><string>org.s4mk1.audio</string>
 <key>CFBundleName</key><string>S4 MK1</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.0.1</string>
 <key>CFPlugInFactories</key><dict>
 <key>9DF304BB-37BA-49D1-B8CB-D4CB004D889D</key><string>S4Factory</string></dict>
 <key>CFPlugInTypes</key><dict>

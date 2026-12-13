@@ -59,11 +59,13 @@ check_tools() {
 check_environment() {
   step "Checking your Mac"
   check_tools
-  [ -x "$agent/Contents/MacOS/NIHardwareAgent" ] ||
-    fail "NIHardwareAgent is missing. Install Controller Editor 2.8.2 for macOS from Native Instruments. See README.md for the link."
-  version=$(plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist")
-  note "NIHardwareAgent $version"
-  [ "$version" = 2.8.2 ] || note "This agent version is untested. Check controls and cue before a set."
+  if [ -x "$agent/Contents/MacOS/NIHardwareAgent" ]; then
+    version=$(plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist")
+    note "NIHardwareAgent $version"
+    [ "$version" = 2.8.2 ] || note "This agent version is untested. Check controls and cue before a set."
+  else
+    note "NIHardwareAgent is missing. You can build now. Install Controller Editor from Native Instruments before playing."
+  fi
   if [ -f "$traktor/Contents/Info.plist" ]; then
     version=$(plutil -extract CFBundleShortVersionString raw "$traktor/Contents/Info.plist")
     note "Traktor Pro $(printf "%s" "$version" | sed -E 's/ ([0-9]+)$/ build \1/')"
@@ -135,8 +137,9 @@ build_launcher() {
   iconutil -c icns "$icons" -o "$contents/Resources/S4.icns"
   compile -dynamiclib -O1 src/shim/agent_shim.c src/usb/s4usb.c src/audio/usb_playback.c \
     -framework IOKit -framework CoreFoundation -o "$contents/Frameworks/shim.dylib"
-  compile -fobjc-arc -O2 src/launcher/launcher.m src/usb/s4usb.c \
-    -framework IOKit -framework Cocoa -o "$contents/MacOS/S4Launcher"
+  compile -fobjc-arc -O2 src/launcher/launcher.m src/launcher/agent_copy.m src/usb/s4usb.c \
+    -framework IOKit -framework Cocoa -framework Security -o "$contents/MacOS/S4Launcher"
+  note "[2/4] Signing the launcher without Native Instruments software"
   sign_bundle "$contents/Frameworks/shim.dylib"
   sign_bundle "$stage/$app"
   codesign --verify --deep --strict "$stage/$app"
@@ -154,7 +157,7 @@ build_driver() {
 }
 
 build() (
-  mkdir -p build/agent
+  mkdir -p build
   if pgrep -x S4Launcher >/dev/null; then fail "Quit S4 MK1 Launcher before rebuilding."; fi
   stage=$(mktemp -d build/.stage.XXXXXX)
   trap 'result=$?; rm -rf "$stage"; if [ "$result" -ne 0 ]; then note "Build stopped. Your previous build and system audio are unchanged." >&2; fi' EXIT
@@ -162,20 +165,18 @@ build() (
   note "[1/4] Creating the launcher and native controller support"
   plutil -lint -s src/launcher/Info.plist src/audio/*.plist
   build_launcher
-  note "[2/4] Building the four-channel Core Audio driver"
+  note "[3/4] Building the four-channel Core Audio driver"
   build_driver
-  note "[3/4] Signing a private copy of NIHardwareAgent. The original stays unchanged."
-  ditto "$agent" "$stage/NIHardwareAgent.app"
-  sign_bundle "$stage/NIHardwareAgent.app"
-  codesign --verify --strict "$stage/NIHardwareAgent.app"
-
   note "[4/4] Saving the verified app and driver"
+  if [ -n "$(find "$stage" -iname 'NIHardwareAgent*' -print -quit)" ]; then
+    fail "Unexpected NIHardwareAgent files in the build. Nothing was published."
+  fi
   # Validate existing destinations before replacing any bundle.
-  for bundle in "$app" S4MK1.driver agent/NIHardwareAgent.app; do
+  for bundle in "$app" S4MK1.driver; do
     target="build/$bundle"
     [ -e "$target" ] || continue
     [ "$(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist")" = \
-      "$(plutil -extract CFBundleIdentifier raw "$stage/${bundle##*/}/Contents/Info.plist")" ] ||
+      "$(plutil -extract CFBundleIdentifier raw "$stage/$bundle/Contents/Info.plist")" ] ||
       fail "Unexpected bundle at $target."
   done
 
@@ -189,14 +190,13 @@ build() (
 
   # Preserve the old copies if publication is interrupted.
   trap - EXIT
-  for bundle in "$app" S4MK1.driver agent/NIHardwareAgent.app; do
+  for bundle in "$app" S4MK1.driver; do
     target="build/$bundle"
-    name=${bundle##*/}
-    if [ -e "$target" ]; then mv "$target" "$stage/old-$name"; fi
-    mv "$stage/$name" "$target"
+    if [ -e "$target" ]; then mv "$target" "$stage/old-$bundle"; fi
+    mv "$stage/$bundle" "$target"
   done
   rm -rf "$stage"
-  note "Build complete."
+  note "Build complete. You can move build/$app to Applications."
 )
 
 # Only this part runs as administrator. The broker runs as the original user.
@@ -317,7 +317,7 @@ fi
 
 step "macOS requires administrator access to $action the S4 driver and audio service."
 if [ "$action" = remove ]; then
-  note "This removes the S4 audio device from macOS. The launcher stays in build/."
+  note "This removes the S4 audio device from macOS. The launcher app is left untouched."
 else
   note "These let Traktor send separate mixes to the S4 Master and headphone outputs."
 fi
@@ -329,7 +329,7 @@ note "If prompted, type your Mac login password and press Return. Nothing appear
 sudo /bin/sh "$PWD/build.sh" --system "$action" "$(id -un)" ||
   fail "Could not complete the $action step. Review the message above and run ./build.sh check."
 if [ "$action" = remove ]; then
-  step "Driver and service removed. You can now delete the project folder."
+  step "Driver and service removed. You can delete the launcher and project folder."
 else
   step "Ready to play"
   note "Connect and power on the S4. Leave Traktor closed."
