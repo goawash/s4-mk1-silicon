@@ -84,7 +84,7 @@ static BOOL prompt(NSString *title, NSString *message, NSString *action) {
 
 static void fail(NSString *message) {
   stopAgent();
-  prompt(@"S4 MK1 Silicon", message, nil);
+  prompt(@"S4 MK1 Launcher", message, nil);
   exit(1);
 }
 
@@ -181,7 +181,7 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
       stringByAppendingPathComponent:@"shim.dylib"];
   NSFileManager *fm = NSFileManager.defaultManager;
   if (![fm isExecutableFileAtPath:exe] || ![fm fileExistsAtPath:shim])
-    fail(@"Keep S4 MK1 Silicon.app in the build folder. "
+    fail(@"Keep S4 MK1 Launcher.app in the build folder. "
          @"Run ./build.sh from the project folder to rebuild it.");
   if (![fm fileExistsAtPath:
                @"/Library/Audio/Plug-Ins/HAL/S4MK1.driver/Contents/MacOS/S4"] ||
@@ -196,7 +196,7 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
         @"An S4 session is already running or the agent folder is unavailable.");
   if ([NSRunningApplication runningApplicationsWithBundleIdentifier:traktorID]
           .count)
-    fail(@"Quit Traktor with Command-Q first. Then open S4 MK1 Silicon so the "
+    fail(@"Quit Traktor with Command-Q first. Then open S4 MK1 Launcher so the "
          @"controller connects before Traktor starts.");
   NSString *ni = version([NSBundle bundleWithPath:copy]);
   if (![version(target) isEqual:tested] || ![ni isEqual:@"2.8.2"]) {
@@ -239,7 +239,7 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
         continue;
       }
     }
-    if (!prompt(@"S4 MK1 Silicon", problem, @"Retry"))
+    if (!prompt(@"S4 MK1 Launcher", problem, @"Retry"))
       exit(1);
   }
   NSWorkspaceOpenConfiguration *config =
@@ -263,7 +263,7 @@ static NSString *startAgent(NSString *exe, NSString *shim) {
                }
                if (!agent.running)
                  fail(@"The S4 agent stopped. Quit Traktor and reopen S4 MK1 "
-                      @"Silicon.");
+                      @"Launcher.");
                if (!connected && ticks < 60) {
                  connected = traktorConnected(readLog());
                  if (!connected && ++ticks == 60)

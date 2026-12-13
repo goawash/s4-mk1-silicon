@@ -3,28 +3,105 @@
 set -eu
 cd "$(dirname "$0")"
 
+traktor="/Applications/Native Instruments/Traktor Pro 4/Traktor Pro 4.app"
 agent="/Library/Application Support/Native Instruments/Hardware/NIHardwareAgent.app"
-app="S4 MK1 Silicon.app"
+app="S4 MK1 Launcher.app"
 driver=/Library/Audio/Plug-Ins/HAL/S4MK1.driver
 label=org.s4mk1.playback
 service=/Library/LaunchDaemons/$label.plist
 
-fail() { echo "$*" >&2; exit 1; }
+fail() { printf '\nError: %s\n' "$*" >&2; exit 1; }
+step() { printf '\n%s\n' "$*"; }
+note() { printf '  %s\n' "$*"; }
+
+usage() {
+  cat <<'HELP'
+S4 MK1 Silicon for macOS
+
+Run ./build.sh in Terminal for guided setup. Press Return to build locally only.
+
+  ./build.sh check     Check this Mac and show the next step
+  ./build.sh install   Build and install the audio driver for the first time
+  ./build.sh update    Rebuild and replace an existing installation
+  ./build.sh remove    Remove the driver and service, keeping local files
+  ./build.sh build     Build only, without prompts
+  ./build.sh test      Run offline tests without Traktor or an S4
+
+Install, update and remove require administrator access and restart Mac audio.
+HELP
+}
+
+installation_state() {
+  if [ ! -e "$driver" ] && [ ! -e "$service" ]; then
+    echo absent
+  elif [ -e "$driver" ] && [ "$(plutil -extract CFBundleIdentifier raw "$driver/Contents/Info.plist" 2>/dev/null)" != org.s4mk1.audio ]; then
+    echo unknown
+  elif [ -e "$service" ] && [ "$(plutil -extract Label raw "$service" 2>/dev/null)" != "$label" ]; then
+    echo unknown
+  elif [ -f "$service" ] && [ "$(plutil -extract UserName raw "$service" 2>/dev/null)" != "$(id -un)" ]; then
+    echo other
+  elif [ -x "$driver/Contents/MacOS/S4" ] && [ -x "$driver/Contents/Resources/broker" ] && [ -f "$service" ]; then
+    echo installed
+  else
+    echo incomplete
+  fi
+}
+
+check_tools() {
+  [ "$(uname -s)" = Darwin ] || fail "This project requires macOS on Apple Silicon."
+  [ "$(uname -m)" = arm64 ] || fail "Use an Apple Silicon Mac. If Terminal uses Rosetta, reopen it in native mode."
+  if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; then
+    fail "Run xcode-select --install in Terminal. Finish installing Apple's tools, then run this command again."
+  fi
+  note "macOS $(sw_vers -productVersion) · Apple Silicon · build tools available"
+}
 
 check_environment() {
-  [ "$(uname -m)" = arm64 ] || fail "Use an Apple Silicon Mac and a native Terminal."
-  xcode-select -p >/dev/null 2>&1 || fail "Run xcode-select --install first."
-  [ -x "$agent/Contents/MacOS/NIHardwareAgent" ] || fail "NIHardwareAgent is missing. See README.md."
-  echo "macOS $(sw_vers -productVersion), NIHardwareAgent $(plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist")"
-  csrutil status
-  if ! ioreg -p IOUSB -w0 | grep -q 'Traktor Kontrol S4@'; then
-    echo "S4 is offline. You can still build and install."
+  step "Checking your Mac"
+  check_tools
+  [ -x "$agent/Contents/MacOS/NIHardwareAgent" ] ||
+    fail "NIHardwareAgent is missing. Install Controller Editor 2.8.2 for macOS from Native Instruments. See README.md for the link."
+  version=$(plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist")
+  note "NIHardwareAgent $version"
+  [ "$version" = 2.8.2 ] || note "This agent version is untested. Check controls and cue before a set."
+  if [ -f "$traktor/Contents/Info.plist" ]; then
+    version=$(plutil -extract CFBundleShortVersionString raw "$traktor/Contents/Info.plist")
+    note "Traktor Pro $(printf "%s" "$version" | sed -E 's/ ([0-9]+)$/ build \1/')"
+    [ "$version" = "4.5.0 7" ] || note "This Traktor version is untested. Check controls and cue before a set."
+  else
+    note "Traktor Pro 4 is outside its default location or missing. Install it via Native Access before playing."
+  fi
+  if ioreg -p IOUSB -w0 | grep -q 'Traktor Kontrol S4@'; then
+    note "S4 detected over USB"
+  else
+    note "S4 offline. You only need it when you play."
+  fi
+}
+
+check_idle() {
+  if pgrep -x S4Launcher >/dev/null || pgrep -x 'Traktor( Pro [0-9]+)?' >/dev/null; then
+    fail "Quit Traktor and S4 MK1 Launcher with Command-Q, then try again."
+  fi
+}
+
+confirm_change() {
+  step "This will $1 the S4 audio driver and its on-demand service."
+  note "Quit audio apps first. Restarting Core Audio briefly interrupts all sound on this Mac."
+  if [ -t 0 ]; then
+    if [ "$action" = guided ]; then
+      note "Type y to $1, or press Return to build locally only."
+    fi
+    printf '  Continue with %s? [y/N] ' "$1"
+    read -r answer || return 1
+    case "$answer" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
   fi
 }
 
 compile() { clang -arch arm64 -Wall -Wextra -Werror "$@"; }
 
 run_tests() (
+  step "Running offline tests with simulated data"
+  check_tools
   mkdir -p build
   stage=$(mktemp -d build/.tests.XXXXXX)
   trap 'rm -rf "$stage"' EXIT
@@ -38,6 +115,13 @@ run_tests() (
     "$stage/$suite"
   done
 )
+
+sign_bundle() {
+  if ! codesign --force --sign - "$1" 2>"$stage/sign.log"; then
+    cat "$stage/sign.log" >&2
+    fail "Could not sign ${1##*/}. Check the error above."
+  fi
+}
 
 build_launcher() {
   contents="$stage/$app/Contents"
@@ -53,8 +137,8 @@ build_launcher() {
     -framework IOKit -framework CoreFoundation -o "$contents/Frameworks/shim.dylib"
   compile -fobjc-arc -O2 src/launcher/launcher.m src/usb/s4usb.c \
     -framework IOKit -framework Cocoa -o "$contents/MacOS/S4Launcher"
-  codesign --force --sign - "$contents/Frameworks/shim.dylib"
-  codesign --force --sign - "$stage/$app"
+  sign_bundle "$contents/Frameworks/shim.dylib"
+  sign_bundle "$stage/$app"
   codesign --verify --deep --strict "$stage/$app"
 }
 
@@ -65,23 +149,27 @@ build_driver() {
   compile -fblocks -O2 src/audio/broker.c -o "$contents/Resources/broker"
   compile -fblocks -O2 -Wno-unused-parameter -bundle src/audio/core_audio.c \
     -framework CoreFoundation -framework CoreAudio -o "$contents/MacOS/S4"
-  codesign --force --sign - "$stage/S4MK1.driver"
+  sign_bundle "$stage/S4MK1.driver"
   codesign --verify --strict "$stage/S4MK1.driver"
 }
 
 build() (
-  check_environment
   mkdir -p build/agent
-  if pgrep -x S4Launcher >/dev/null; then fail "Quit Traktor and S4 MK1 Silicon before rebuilding."; fi
+  if pgrep -x S4Launcher >/dev/null; then fail "Quit S4 MK1 Launcher before rebuilding."; fi
   stage=$(mktemp -d build/.stage.XXXXXX)
-  trap 'rm -rf "$stage"' EXIT
-  plutil -lint src/launcher/Info.plist src/audio/*.plist
+  trap 'result=$?; rm -rf "$stage"; if [ "$result" -ne 0 ]; then note "Build stopped. Your previous build and system audio are unchanged." >&2; fi' EXIT
+  step "Building in $PWD/build"
+  note "[1/4] Creating the launcher and native controller support"
+  plutil -lint -s src/launcher/Info.plist src/audio/*.plist
   build_launcher
+  note "[2/4] Building the four-channel Core Audio driver"
   build_driver
+  note "[3/4] Signing a private copy of NIHardwareAgent. The original stays unchanged."
   ditto "$agent" "$stage/NIHardwareAgent.app"
-  codesign --force --sign - "$stage/NIHardwareAgent.app"
+  sign_bundle "$stage/NIHardwareAgent.app"
   codesign --verify --strict "$stage/NIHardwareAgent.app"
 
+  note "[4/4] Saving the verified app and driver"
   # Validate existing destinations before replacing any bundle.
   for bundle in "$app" S4MK1.driver agent/NIHardwareAgent.app; do
     target="build/$bundle"
@@ -90,6 +178,14 @@ build() (
       "$(plutil -extract CFBundleIdentifier raw "$stage/${bundle##*/}/Contents/Info.plist")" ] ||
       fail "Unexpected bundle at $target."
   done
+
+  # Migrate the original launcher only when it belongs to this project.
+  legacy="build/S4 MK1 Silicon.app"
+  if [ ! -e "build/$app" ] && [ -d "$legacy" ] && [ ! -L "$legacy" ] &&
+     [ "$(plutil -extract CFBundleIdentifier raw "$legacy/Contents/Info.plist" 2>/dev/null)" = org.s4mk1.silicon ]; then
+    mv "$legacy" "build/$app"
+    note "Renamed the app to $app. Update your Dock shortcut if needed."
+  fi
 
   # Preserve the old copies if publication is interrupted.
   trap - EXIT
@@ -100,7 +196,7 @@ build() (
     mv "$stage/$name" "$target"
   done
   rm -rf "$stage"
-  echo "Built build/$app"
+  note "Build complete."
 )
 
 # Only this part runs as administrator. The broker runs as the original user.
@@ -114,6 +210,7 @@ manage_driver() {
     [ "$(plutil -extract Label raw "$service")" = "$label" ] || fail "Unrecognized service."
   fi
   if [ "$1" = remove ]; then
+    note "Removing the S4 service and driver"
     if [ -f "$service" ]; then
       launchctl bootout system "$service" || ! launchctl print "system/$label" >/dev/null 2>&1 || fail "Service still running."
       rm "$service"
@@ -129,6 +226,7 @@ manage_driver() {
         fail "No matching installation for $2." ;;
       *) exit 2 ;;
     esac
+    note "Verifying the driver and preparing the audio service"
     staging=$(mktemp -d /private/tmp/s4-install.XXXXXX)
     ditto build/S4MK1.driver "$staging/new"
     chown -R root:wheel "$staging/new"
@@ -137,6 +235,7 @@ manage_driver() {
     install -o root -g wheel -m 644 "src/audio/$label.plist" "$staging/new.plist"
     plutil -replace UserName -string "$2" "$staging/new.plist"
     rollback() {
+      note "Setup failed. Attempting to restore the previous installation." >&2
       if [ ! -e "$staging/new" ]; then mv "$driver" "$staging/failed.driver"; fi
       if [ ! -e "$staging/new.plist" ]; then mv "$service" "$staging/failed.plist"; fi
       if [ -d "$staging/previous.driver" ]; then mv "$staging/previous.driver" "$driver"; fi
@@ -154,21 +253,86 @@ manage_driver() {
     launchctl bootstrap system "$service"
     trap - EXIT
   fi
-  killall -TERM coreaudiod
+  note "Restarting Core Audio"
+  killall -TERM coreaudiod || fail "Driver files changed, but Core Audio did not restart. Restart your Mac."
 }
 
 if [ "${1:-}" = --system ]; then
+  [ "$#" -eq 3 ] || fail "Run ./build.sh --help for the available commands."
   manage_driver "$2" "$3"
   exit
 fi
-[ "$(id -u)" -ne 0 ] || fail "Run ./build.sh without sudo."
-case "${1:-build}" in
-  test) run_tests; exit ;;
-  check) check_environment; exit ;;
-  build) build; exit ;;
-  install|update) build ;;
-  remove) ;;
-  *) fail "Usage: ./build.sh [check|test|build|install|update|remove]" ;;
+
+[ "$#" -le 1 ] || fail "Use one command at a time. Run ./build.sh --help for options."
+action=${1:-guided}
+case "$action" in
+  -h|--help|help) usage; exit ;;
+  check|build|test|install|update|remove|guided) ;;
+  *) usage; fail "Unknown command '$action'." ;;
 esac
-echo "Administrator access is required. Core Audio will restart."
-sudo "$PWD/build.sh" --system "$1" "$(id -un)"
+[ "$(id -u)" -ne 0 ] || fail "Run ./build.sh without sudo. It asks for permission when needed."
+step "S4 MK1 Silicon"
+if [ "$action" = test ]; then
+  run_tests
+  step "All five offline tests passed."
+  exit
+fi
+
+state=$(installation_state)
+if [ "$action" != remove ]; then check_environment; fi
+case "$state" in
+  absent) note "Audio driver not installed."; suggested=install ;;
+  installed) note "Audio driver and service installed for this account."; suggested=update ;;
+  other) note "The driver belongs to another account. Use the account that installed it."; suggested= ;;
+  unknown) fail "Unrecognized files in the S4 installation paths. Check the locations in README.md before making changes." ;;
+  incomplete) note "Incomplete installation. Run ./build.sh remove, then ./build.sh install."; suggested= ;;
+esac
+
+case "$action:$state" in
+  check:*)
+    if [ -n "$suggested" ]; then note "To $suggested, run ./build.sh $suggested"; fi
+    exit ;;
+  remove:absent) note "Nothing to remove."; exit ;;
+  install:installed) fail "Already installed. Run ./build.sh update to replace the driver." ;;
+  update:absent) fail "Run ./build.sh install first." ;;
+  install:other|update:other|remove:other) fail "Switch to the installing account." ;;
+  install:incomplete|update:incomplete) exit 1 ;;
+  guided:*)
+    if [ -t 0 ] && [ -n "$suggested" ] && confirm_change "$suggested"; then
+      action=$suggested
+    else
+      action=build
+    fi ;;
+  install:*|update:*|remove:*)
+    if ! confirm_change "$action"; then note "Cancelled. No changes made."; exit; fi ;;
+esac
+
+if [ "$action" != build ]; then check_idle; fi
+if [ "$action" != remove ]; then build; fi
+if [ "$action" = build ]; then
+  note "No system changes. Your launcher is in build/$app"
+  if [ -n "$suggested" ]; then note "To $suggested the audio driver, run ./build.sh $suggested"; fi
+  exit
+fi
+
+step "macOS requires administrator access to $action the S4 driver and audio service."
+if [ "$action" = remove ]; then
+  note "This removes the S4 audio device from macOS. The launcher stays in build/."
+else
+  note "These let Traktor send separate mixes to the S4 Master and headphone outputs."
+fi
+note "The script will $action these two items in protected system folders."
+note "  $driver"
+note "  $service"
+note "It will then restart Core Audio. Sound will briefly stop across your Mac."
+note "If prompted, type your Mac login password and press Return. Nothing appears as you type."
+sudo /bin/sh "$PWD/build.sh" --system "$action" "$(id -un)" ||
+  fail "Could not complete the $action step. Review the message above and run ./build.sh check."
+if [ "$action" = remove ]; then
+  step "Driver and service removed. You can now delete the project folder."
+else
+  step "Ready to play"
+  note "Connect and power on the S4. Leave Traktor closed."
+  note "Open $PWD/build/$app"
+  note "In Traktor choose Traktor Kontrol S4 MK1. Master uses 1–2 and Monitor uses 3–4."
+fi
